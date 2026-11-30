@@ -3,6 +3,9 @@
 .pioenvs/
 .piolibdeps/
 
+# Edge Impulse library: 23 MB, rebuilt from Studio in one click
+lib/*/
+
 # VS Code (PlatformIO regenerates these)
 .vscode/
 

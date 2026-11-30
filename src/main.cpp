@@ -1,95 +1,68 @@
-
-/*
- * FINAL: Tilt switches, knob dims
- *
- * Axis and threshold: Z-axis, threshold = +1.85 m/s^2.
- * Readings: UP = +6.85, SIDEWAYS = -3.14, DOWN = -12.45.
- * Testing surprise: Z changed from positive to negative when tilted sideways.
- */
-
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_MPU6050.h>
-#include <Adafruit_Sensor.h>
-
-// Pin configuration
-#define POT_PIN 4
-#define LED_PIN 40
-
-#define SDA_PIN 8
-#define SCL_PIN 9
-
-// Tilt threshold
-const float Z_THRESHOLD = 1.85;
+#include <project4_inferencing.h>
 
 Adafruit_MPU6050 mpu;
 
-void setup() {
-    Serial.begin(115200);
-    delay(500);
+static float buffer[EI_CLASSIFIER_DSP_INPUT_FRAME_SIZE];
+static int ix = 0;
 
-    // Configure LED
-    pinMode(LED_PIN, OUTPUT);
-    analogWrite(LED_PIN, 0);
+const float THRESHOLD = 0.60f;   // change this and justify it
 
-    // Configure potentiometer
-    pinMode(POT_PIN, INPUT);
-
-    // Start I2C
-    Wire.begin(SDA_PIN, SCL_PIN);
-
-    // Initialize MPU6050
-    if (!mpu.begin()) {
-        Serial.println("MPU6050 not detected!");
-        while (true) {
-            analogWrite(LED_PIN, 0);
-            delay(1000);
-        }
+void act_on(ei_impulse_result_t &result) {
+  int best = 0;
+  float best_val = 0;
+  for (int k = 0; k < EI_CLASSIFIER_LABEL_COUNT; k++) {
+    if (result.classification[k].value > best_val) {
+      best_val = result.classification[k].value;
+      best = k;
     }
+  }
+  if (best_val > THRESHOLD) {
+    Serial.printf(">> %s (%.0f%%)\n", result.classification[best].label, best_val * 100);
+    // TODO: your action, for example LED or buzzer
+  }
+}
 
-    Serial.println("MPU6050 connected!");
-    Serial.println("Tilt switches, knob dims LED.");
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Wire.begin(8, 9);
+  if (!mpu.begin()) {
+    Serial.println("MPU-6050 not found");
+    while (true) delay(1000);
+  }
+  mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
+  Serial.printf("frame=%d classes=%d freq=%dHz\n",
+                EI_CLASSIFIER_DSP_INPUT_FRAME_SIZE,
+                EI_CLASSIFIER_LABEL_COUNT,
+                EI_CLASSIFIER_FREQUENCY);
 }
 
 void loop() {
+  sensors_event_t a, g, t;
+  mpu.getEvent(&a, &g, &t);
+  buffer[ix++] = a.acceleration.x;
+  buffer[ix++] = a.acceleration.y;
+  buffer[ix++] = a.acceleration.z;
 
-    // Read accelerometer
-    sensors_event_t accel, gyro, temp;
-    mpu.getEvent(&accel, &gyro, &temp);
+  if (ix >= EI_CLASSIFIER_DSP_INPUT_FRAME_SIZE) {
+    signal_t signal;
+    numpy::signal_from_buffer(buffer, EI_CLASSIFIER_DSP_INPUT_FRAME_SIZE, &signal);
+    ei_impulse_result_t result;
 
-    // Read Z-axis
-    float az = accel.acceleration.z;
+    uint32_t t0 = millis();
+    run_classifier(&signal, &result, false);
+    uint32_t ms = millis() - t0;
 
-    // Read potentiometer
-    int raw = analogRead(POT_PIN);
-
-    // Convert 0-4095 to 0-255
-    int duty = raw / 16;
-
-    if (duty > 255) {
-        duty = 255;
+    for (int k = 0; k < EI_CLASSIFIER_LABEL_COUNT; k++) {
+      Serial.printf("%s %.2f  ", result.classification[k].label, result.classification[k].value);
     }
+    Serial.printf("| inference %u ms\n", ms);
 
-    // Tilt control
-    if (az > Z_THRESHOLD) {
-
-        // Board pointing UP: LED enabled
-        analogWrite(LED_PIN, duty);
-
-    } else {
-
-        // Board sideways or DOWN: LED OFF
-        analogWrite(LED_PIN, 0);
-    }
-
-    // Display sensor information
-    Serial.printf(
-        "Z: %6.2f | Pot: %4d | Brightness: %3d | LED: %s\n",
-        az,
-        raw,
-        duty,
-        (az > Z_THRESHOLD) ? "ON" : "OFF"
-    );
-
-    delay(50);
+    act_on(result);
+    ix = 0;
+  }
+  delay(20);   // 50 Hz
 }
